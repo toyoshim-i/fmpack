@@ -54,7 +54,7 @@ const PG_FREQ_TABLE: [(i32, u8, i32); 64] = [
     (0,    0, 16), (0,    0, 16), (0,    0, 16), (0,    0, 16),
 ];
 
-/// Converts YM2151 internal keycode (`OPM_CalcKCode` output) to 12-bit F-number.
+/// Converts YM2151 internal keycode (`calc_kcode` output) to 12-bit F-number.
 #[inline]
 fn kc_to_fnum(kcode: i32) -> u32 {
     let kcode_h = ((kcode >> 4) & 63) as usize;
@@ -89,7 +89,7 @@ fn kc_to_fnum(kcode: i32) -> u32 {
 }
 
 /// Combines channel `KC`/`KF`, LFO PM offset (`lfo_mag`, `lfo_neg`), and `DT2` using YM2151's
-/// hardware carry-skipping keycode arithmetic (`OPM_CalcKCode`).
+/// hardware carry-skipping keycode arithmetic.
 #[inline]
 fn calc_kcode(kcf: i32, lfo_mag: i32, lfo_neg: bool, dt: u8) -> i32 {
     let lfo_sign = !lfo_neg;
@@ -1340,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn operator_peak_and_lfo_am_match_nuked_scale() {
+    fn operator_peak_and_lfo_am_match_hardware_scale() {
         let mut opm = Opm::new();
         opm.write_reg(0x20, 0xC7);
         opm.write_reg(0x28, 0x4A);
@@ -1353,7 +1353,7 @@ mod tests {
         for _ in 0..256 {
             peak = peak.max(opm.next_sample().0.abs());
         }
-        // Nuked-OPM peak operator output: exprom[0] << 2 = 0x7fa << 2 = 8168.
+        // Silicon peak operator output: exprom[0] << 2 = 0x7fa << 2 = 8168.
         assert!((8140..=8168).contains(&peak), "unexpected peak {peak}");
 
         opm.write_reg(0x18, 0xFF);
@@ -1434,7 +1434,7 @@ mod tests {
     }
 
     #[test]
-    fn con2_pipeline_and_logsin_match_nuked_reference() {
+    fn con2_pipeline_and_logsin_match_silicon_reference() {
         let mut opm = Opm::new();
         let regs: &[(u8, u8)] = &[
             (0x20, 0xC2), (0x28, 0x5E), (0x30, 0x00),
@@ -1455,12 +1455,12 @@ mod tests {
             opm.next_sample().1,
             opm.next_sample().1,
         ];
-        // Nuked-OPM op_out[5] for C2 on samples 0..6: [81, -2396, 740, 798, 2410, -1658]
+        // Silicon reference C2 output on samples 0..6: [81, -2396, 740, 798, 2410, -1658]
         assert_eq!(samples, [81, -2396, 740, 798, 2410, -1658]);
     }
 
     #[test]
-    fn lfo_waveforms_and_noise_amplitude_match_nuked() {
+    fn lfo_waveforms_and_noise_amplitude_match_hardware() {
         // Triangle LFO starts at max AM attenuation (~1012 at AMD=127) and 0 PM after reset.
         let mut opm = Opm::new();
         opm.write_reg(0x01, 0x02);
@@ -1473,7 +1473,7 @@ mod tests {
         assert_eq!(opm.lfo_pm, 0);
         assert!((1000..=1016).contains(&opm.lfo_am), "tri initial lfo_am={}", opm.lfo_am);
 
-        // Noise Ch 7 C2 linear peak is <= 2046 (Nuked-OPM: ±2044).
+        // Noise Ch 7 C2 linear peak is <= 2046 (hardware: ±2044).
         let mut nopm = Opm::new();
         nopm.write_reg(0x0F, 0x9F);
         nopm.write_reg(0x27, 0xC7);
