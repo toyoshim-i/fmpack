@@ -19,3 +19,11 @@ ssg = []
 adpcm = []
 alloc = []
 std = ["alloc"]
+
+[dev-dependencies]
+cpal = "0.15"
+flate2 = "1"
+
+[[example]]
+name = "player"
+required-features = ["opm", "opn", "std"]

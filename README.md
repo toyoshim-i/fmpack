@@ -46,7 +46,19 @@ For bare-metal / `no_std` builds:
 
 ```toml
 [dependencies]
-fmpack = { version = "0.1", default-features = false, features = ["opm", "adpcm"] }
+fmpack = { version = "0.1", default-features = false, features = ["opm", "opn", "adpcm"] }
+```
+
+## Example Player (`S98` / `VGM` / `VGZ`)
+
+An example player supporting S98 (v1/v3) and VGM/VGZ register dumps for YM2203 (OPN), YM2151 (OPM), and YM2149 (SSG) is included in [examples/player.rs](examples/player.rs):
+
+```bash
+# Real-time playback (requires libasound2-dev on Linux)
+cargo run --release --example player -- song.s98
+
+# Render to 16-bit stereo WAV
+cargo run --release --example player -- song.vgz --wav out.wav --loops 1
 ```
 
 ## License
