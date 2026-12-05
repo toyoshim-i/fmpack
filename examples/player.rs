@@ -27,11 +27,11 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use flate2::read::GzDecoder;
 
 use fmpack::opm::{Opm, OPM_CLOCK_DIVIDER};
-use fmpack::opn::Opn;
+use fmpack::opn::{Opn, OPN_DEFAULT_SSG_GAIN_Q8};
 use fmpack::ssg::Ssg;
 use fmpack::util::clock::ClockDivider;
 use fmpack::util::filter::{DcBlocker, OnePoleLpf};
-use fmpack::util::mixer::{StereoMixer, GAIN_UNITY};
+use fmpack::util::mixer::{gain_from_f32, StereoMixer, GAIN_UNITY};
 use fmpack::util::resampler::RationalResampler;
 
 // ---------------------------------------------------------------------------
@@ -43,12 +43,13 @@ struct OpnInstance {
     clock_hz: u32,
     resampler: RationalResampler,
     last_fm_div: u32,
+    ssg_gain_q8: i32,
     dc_blocker: [DcBlocker; 3],
     ssg_lpf: [OnePoleLpf; 3],
 }
 
 impl OpnInstance {
-    fn new(clock_hz: u32, out_rate: u32) -> Self {
+    fn new(clock_hz: u32, out_rate: u32, ssg_gain_q8: i32) -> Self {
         let chip = Opn::new();
         let fm_div = chip.fm_clock_divider();
         let native_rate = (clock_hz as f32) / (fm_div as f32);
@@ -57,6 +58,7 @@ impl OpnInstance {
             clock_hz,
             resampler: RationalResampler::new(clock_hz, fm_div * out_rate),
             last_fm_div: fm_div,
+            ssg_gain_q8,
             dc_blocker: [
                 DcBlocker::from_cutoff(20.0, native_rate),
                 DcBlocker::from_cutoff(20.0, native_rate),
@@ -84,6 +86,7 @@ impl OpnInstance {
         let chip = &mut self.chip;
         let dc_blocker = &mut self.dc_blocker;
         let ssg_lpf = &mut self.ssg_lpf;
+        let ssg_gain_q8 = self.ssg_gain_q8;
         self.resampler.fill_stereo(
             || {
                 let split = chip.next_sample_split();
@@ -92,7 +95,7 @@ impl OpnInstance {
                 for ch in 0..3 {
                     let ac = dc_blocker[ch].process(split.ssg[ch]);
                     let filt = ssg_lpf[ch].process(ac);
-                    mix.add_mono(filt, GAIN_UNITY);
+                    mix.add_mono(filt, ssg_gain_q8);
                 }
                 Some(mix.finish())
             },
@@ -130,16 +133,18 @@ impl OpmInstance {
 struct SsgInstance {
     chip: Ssg,
     tick_div: ClockDivider,
+    ssg_gain_q8: i32,
     dc_blocker: [DcBlocker; 3],
     current: (i16, i16),
 }
 
 impl SsgInstance {
-    fn new(clock_hz: u32, out_rate: u32) -> Self {
+    fn new(clock_hz: u32, out_rate: u32, ssg_gain_q8: i32) -> Self {
         // YM2149 internal half-period divider is clock / 8 (exact rational ratio)
         Self {
             chip: Ssg::new(),
             tick_div: ClockDivider::new(clock_hz as u64, 8 * (out_rate as u64)),
+            ssg_gain_q8,
             dc_blocker: [
                 DcBlocker::from_cutoff(20.0, out_rate as f32),
                 DcBlocker::from_cutoff(20.0, out_rate as f32),
@@ -167,7 +172,7 @@ impl SsgInstance {
             let mut mix = StereoMixer::new();
             for (ch, &sum) in acc.iter().enumerate() {
                 let ac = self.dc_blocker[ch].process((sum / t) as i16);
-                mix.add_mono(ac, GAIN_UNITY);
+                mix.add_mono(ac, self.ssg_gain_q8);
             }
             self.current = mix.finish();
         }
@@ -260,6 +265,7 @@ impl Player {
     fn from_bytes(
         raw: &[u8],
         out_rate: u32,
+        ssg_gain_q8: i32,
         loops: u32,
         max_sec: f64,
         fade_sec: f64,
@@ -278,9 +284,9 @@ impl Player {
             return Err("file too short".into());
         }
         if &data[0..3] == b"S98" {
-            Self::parse_s98(data, out_rate, loops, max_sec, fade_sec)
+            Self::parse_s98(data, out_rate, ssg_gain_q8, loops, max_sec, fade_sec)
         } else if &data[0..4] == b"Vgm " {
-            Self::parse_vgm(data, out_rate, loops, max_sec, fade_sec)
+            Self::parse_vgm(data, out_rate, ssg_gain_q8, loops, max_sec, fade_sec)
         } else {
             Err("unsupported format (expected S98 or VGM/VGZ)".into())
         }
@@ -289,6 +295,7 @@ impl Player {
     fn parse_s98(
         data: Vec<u8>,
         out_rate: u32,
+        ssg_gain_q8: i32,
         loops: u32,
         max_sec: f64,
         fade_sec: f64,
@@ -326,7 +333,11 @@ impl Player {
         if device_count == 0 {
             // S98 default: YM2608/YM2203-compatible OPN @ 3.9936 MHz
             eprintln!("S98v{}: default YM2203 (OPN) @ 3993600 Hz", ver as char);
-            devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(3_993_600, out_rate))));
+            devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(
+                3_993_600,
+                out_rate,
+                ssg_gain_q8,
+            ))));
         } else {
             for i in 0..device_count {
                 let base = 0x20 + i * 16;
@@ -339,12 +350,20 @@ impl Player {
                     1 => {
                         let clk = if clock == 0 { 1_996_800 } else { clock };
                         eprintln!("S98 dev {i}: YM2149 (SSG) @ {clk} Hz");
-                        devices.push(SoundDevice::Ssg(Box::new(SsgInstance::new(clk, out_rate))));
+                        devices.push(SoundDevice::Ssg(Box::new(SsgInstance::new(
+                            clk,
+                            out_rate,
+                            ssg_gain_q8,
+                        ))));
                     }
                     2 => {
                         let clk = if clock == 0 { 3_993_600 } else { clock };
                         eprintln!("S98 dev {i}: YM2203 (OPN) @ {clk} Hz");
-                        devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(clk, out_rate))));
+                        devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(
+                            clk,
+                            out_rate,
+                            ssg_gain_q8,
+                        ))));
                     }
                     5 => {
                         let clk = if clock == 0 { 4_000_000 } else { clock };
@@ -360,6 +379,7 @@ impl Player {
                         devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(
                             clk / 2,
                             out_rate,
+                            ssg_gain_q8,
                         ))));
                     }
                     other => {
@@ -398,6 +418,7 @@ impl Player {
     fn parse_vgm(
         data: Vec<u8>,
         out_rate: u32,
+        ssg_gain_q8: i32,
         loops: u32,
         max_sec: f64,
         fade_sec: f64,
@@ -439,7 +460,11 @@ impl Player {
             if opn_clk != 0 {
                 eprintln!("VGM: YM2203 (OPN) @ {opn_clk} Hz");
                 opn_dev = Some(devices.len());
-                devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(opn_clk, out_rate))));
+                devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(
+                    opn_clk,
+                    out_rate,
+                    ssg_gain_q8,
+                ))));
             }
         }
 
@@ -448,7 +473,11 @@ impl Player {
             if ssg_clk != 0 {
                 eprintln!("VGM: AY8910 / YM2149 (SSG) @ {ssg_clk} Hz");
                 ssg_dev = Some(devices.len());
-                devices.push(SoundDevice::Ssg(Box::new(SsgInstance::new(ssg_clk, out_rate))));
+                devices.push(SoundDevice::Ssg(Box::new(SsgInstance::new(
+                    ssg_clk,
+                    out_rate,
+                    ssg_gain_q8,
+                ))));
             }
         }
 
@@ -725,6 +754,7 @@ fn write_wav(path: &str, rate: u32, player: &mut Player) -> Result<(), String> {
 fn play_realtime(
     raw: &[u8],
     requested_rate: Option<u32>,
+    ssg_gain_q8: i32,
     loops: u32,
     max_sec: f64,
     fade_sec: f64,
@@ -748,6 +778,7 @@ fn play_realtime(
     let player = Arc::new(Mutex::new(Player::from_bytes(
         raw,
         sample_rate,
+        ssg_gain_q8,
         loops,
         max_sec,
         fade_sec,
@@ -827,6 +858,7 @@ fn print_usage() {
     eprintln!("Usage: player <input.s98|input.vgm|input.vgz> [options]");
     eprintln!("  --wav <path>      Render to 16-bit stereo WAV file");
     eprintln!("  --rate <hz>       Output sample rate (default: 48000 for WAV, device default for audio)");
+    eprintln!("  --ssg-gain <f32>  SSG gain multiplier (default: 2.5, PC-8801/PC-9801 balance)");
     eprintln!("  --loops <n>       Loop count after initial pass (default: 1)");
     eprintln!("  --max-sec <sec>   Maximum duration in seconds (default: 180)");
     eprintln!("  --fade <sec>      Fade-out duration in seconds (default: 3.0)");
@@ -842,6 +874,7 @@ fn main() {
     let mut input: Option<String> = None;
     let mut wav_out: Option<String> = None;
     let mut rate: Option<u32> = None;
+    let mut ssg_gain_q8: i32 = OPN_DEFAULT_SSG_GAIN_Q8;
     let mut loops: u32 = 1;
     let mut max_sec: f64 = 180.0;
     let mut fade_sec: f64 = 3.0;
@@ -856,6 +889,12 @@ fn main() {
             "--rate" => {
                 i += 1;
                 rate = args.get(i).and_then(|s| s.parse().ok());
+            }
+            "--ssg-gain" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<f32>().ok()) {
+                    ssg_gain_q8 = gain_from_f32(v);
+                }
             }
             "--loops" => {
                 i += 1;
@@ -902,10 +941,10 @@ fn main() {
 
     let res = if let Some(wav_path) = wav_out {
         let out_rate = rate.unwrap_or(48_000);
-        Player::from_bytes(&raw, out_rate, loops, max_sec, fade_sec)
+        Player::from_bytes(&raw, out_rate, ssg_gain_q8, loops, max_sec, fade_sec)
             .and_then(|mut p| write_wav(&wav_path, out_rate, &mut p))
     } else {
-        play_realtime(&raw, rate, loops, max_sec, fade_sec)
+        play_realtime(&raw, rate, ssg_gain_q8, loops, max_sec, fade_sec)
     };
 
     if let Err(e) = res {

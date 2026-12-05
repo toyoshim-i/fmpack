@@ -37,6 +37,10 @@ pub const OPN_SAMPLE_RATE_NTSC: u32 = 49_716;
 /// Busy duration in OPN master clocks after a register data write.
 pub const OPN_BUSY_CLOCKS: u32 = 32;
 
+/// Default Q8 fixed-point SSG mixing gain (`640 == 2.5x`) matching PC-8801 / PC-9801-26K
+/// board-level FM:SSG balance (SSG 1-channel AC peak ~`±5119` vs. FM single-carrier `±8168`).
+pub const OPN_DEFAULT_SSG_GAIN_Q8: i32 = 640;
+
 /// YM2203 internal clock prescaler configuration (`$2D`, `$2E`, `$2F`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpnPrescaler {
@@ -813,13 +817,15 @@ impl Opn {
     }
 
     /// Renders one native sample without advancing timers/Busy, returning a default DC-blocked
-    /// FM + SSG mono mix duplicated to `(left, right)`.
+    /// FM + SSG mono mix (PC-8801 / PC-9801-26K reference balance via [`OPN_DEFAULT_SSG_GAIN_Q8`])
+    /// duplicated to `(left, right)`.
     #[inline]
     pub fn render_sample(&mut self) -> (i16, i16) {
         let split = self.render_sample_split();
         let ssg_raw = (split.ssg[0] as i32 + split.ssg[1] as i32 + split.ssg[2] as i32) as i16;
-        let ssg_ac = self.mix_dc_blocker.process(ssg_raw);
-        let mixed = (split.fm as i32 + ssg_ac as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let ssg_ac = self.mix_dc_blocker.process(ssg_raw) as i32;
+        let ssg_scaled = (ssg_ac * OPN_DEFAULT_SSG_GAIN_Q8) >> 8;
+        let mixed = (split.fm as i32 + ssg_scaled).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         (mixed, mixed)
     }
 
