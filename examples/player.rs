@@ -9,11 +9,13 @@
 //!   cargo run --release --example player -- <file.s98|file.vgm|file.vgz> [options]
 //!
 //! Options:
-//!   --wav <path>       Render to a 16-bit stereo WAV file instead of real-time playback
-//!   --rate <hz>        Output sample rate (default: 48000 for WAV, device rate for playback)
-//!   --loops <n>        Number of loops after the first pass (default: 1, 0 = play once)
-//!   --max-sec <sec>    Maximum duration in seconds (default: 180)
-//!   --fade <sec>       Fade-out duration in seconds at end (default: 3.0)
+//!   --wav <path>         Render to a 16-bit stereo WAV file instead of real-time playback
+//!   --rate <hz>          Output sample rate (default: 48000 for WAV, device rate for playback)
+//!   --ssg-gain <f32>     SSG gain multiplier (default: 2.5, PC-8801/PC-9801 balance)
+//!   --rhythm-rom <path>  Path to 8 KB YM2608 rhythm ROM (auto-loads ./ym2608_adpcm_rom.bin)
+//!   --loops <n>          Number of loops after the first pass (default: 1, 0 = play once)
+//!   --max-sec <sec>      Optional hard cap in seconds (default: unlimited)
+//!   --fade <sec>         Fade-out duration in seconds at end (default: 3.0)
 
 use std::env;
 use std::fs::{self, File};
@@ -324,7 +326,7 @@ struct Player {
     format: FormatState,
     out_rate: u32,
     loops_remaining: u32,
-    max_samples: u64,
+    max_samples: Option<u64>,
     fade_samples: u64,
     rendered_samples: u64,
     fading_start: Option<u64>,
@@ -354,7 +356,7 @@ impl Player {
         ssg_gain_q8: i32,
         rhythm_rom: Option<&[u8]>,
         loops: u32,
-        max_sec: f64,
+        max_sec: Option<f64>,
         fade_sec: f64,
     ) -> Result<Self, String> {
         let data = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
@@ -385,7 +387,7 @@ impl Player {
         ssg_gain_q8: i32,
         rhythm_rom: Option<&[u8]>,
         loops: u32,
-        max_sec: f64,
+        max_sec: Option<f64>,
         fade_sec: f64,
     ) -> Result<Self, String> {
         if data.len() < 0x20 {
@@ -494,7 +496,7 @@ impl Player {
             },
             out_rate,
             loops_remaining: loops,
-            max_samples: (max_sec * out_rate as f64) as u64,
+            max_samples: max_sec.map(|s| (s * out_rate as f64) as u64),
             fade_samples: (fade_sec * out_rate as f64) as u64,
             rendered_samples: 0,
             fading_start: None,
@@ -508,7 +510,7 @@ impl Player {
         ssg_gain_q8: i32,
         rhythm_rom: Option<&[u8]>,
         loops: u32,
-        max_sec: f64,
+        max_sec: Option<f64>,
         fade_sec: f64,
     ) -> Result<Self, String> {
         if data.len() < 0x40 {
@@ -603,7 +605,7 @@ impl Player {
             },
             out_rate,
             loops_remaining: loops,
-            max_samples: (max_sec * out_rate as f64) as u64,
+            max_samples: max_sec.map(|s| (s * out_rate as f64) as u64),
             fade_samples: (fade_sec * out_rate as f64) as u64,
             rendered_samples: 0,
             fading_start: None,
@@ -811,9 +813,11 @@ impl Player {
         if self.finished {
             return (0, 0);
         }
-        if self.rendered_samples >= self.max_samples {
-            self.finished = true;
-            return (0, 0);
+        if let Some(max) = self.max_samples {
+            if self.rendered_samples >= max {
+                self.finished = true;
+                return (0, 0);
+            }
         }
 
         self.pump_events();
@@ -887,7 +891,7 @@ fn play_realtime(
     ssg_gain_q8: i32,
     rhythm_rom: Option<&[u8]>,
     loops: u32,
-    max_sec: f64,
+    max_sec: Option<f64>,
     fade_sec: f64,
 ) -> Result<(), String> {
     let host = cpal::default_host();
@@ -993,7 +997,7 @@ fn print_usage() {
     eprintln!("  --ssg-gain <f32>     SSG gain multiplier (default: 2.5, PC-8801/PC-9801 balance)");
     eprintln!("  --rhythm-rom <path>  Path to 8 KB YM2608 rhythm ROM (auto-loads ./ym2608_adpcm_rom.bin if present)");
     eprintln!("  --loops <n>          Loop count after initial pass (default: 1)");
-    eprintln!("  --max-sec <sec>      Maximum duration in seconds (default: 180)");
+    eprintln!("  --max-sec <sec>      Optional hard cap in seconds (default: unlimited)");
     eprintln!("  --fade <sec>         Fade-out duration in seconds (default: 3.0)");
 }
 
@@ -1010,7 +1014,7 @@ fn main() {
     let mut ssg_gain_q8: i32 = OPN_DEFAULT_SSG_GAIN_Q8;
     let mut rhythm_rom_path: Option<String> = None;
     let mut loops: u32 = 1;
-    let mut max_sec: f64 = 180.0;
+    let mut max_sec: Option<f64> = None;
     let mut fade_sec: f64 = 3.0;
 
     let mut i = 0;
@@ -1042,9 +1046,7 @@ fn main() {
             }
             "--max-sec" => {
                 i += 1;
-                if let Some(v) = args.get(i).and_then(|s| s.parse().ok()) {
-                    max_sec = v;
-                }
+                max_sec = args.get(i).and_then(|s| s.parse().ok());
             }
             "--fade" => {
                 i += 1;
