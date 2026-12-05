@@ -11,15 +11,22 @@ High-fidelity `no_std` FM and ADPCM sound chip emulation library in Rust.
   - Hardware TDM pipeline (`M1 -> M2 -> C1 -> C2`), 2-sample self-feedback, 8 algorithms (`CON`)
   - 17-bit LFSR noise on Ch 7 C2, 4-waveform LFO, Timer A/B + CSM mode, Busy flag, `CT1`/`CT2`
   - Idle channel/chip fast-forward skipping
+- **Yamaha YM2203 (OPN)** (`feature = "opn"`, enabled by default, implies `ssg`) — see [docs/OPN.md](docs/OPN.md) for silicon fidelity & known hardware differences
+  - 3-channel 4-operator FM synthesizer with prescaler (`$2D`/`$2E`/`$2F`), 20-bit PG, Channel 3 Special Mode & CSM, 10-bit EG with full SSG-EG (`$90..$9F`), 8 algorithms, and Timer A/B + Busy
+  - Integrated YM2149-compatible 3-channel SSG (`fmpack::ssg::Ssg`) with 32-step logarithmic envelope, 17-bit LFSR noise, and Port A/B I/O
+  - Split physical-pin output (`OpnSample { fm, ssg }`) for external board-level analog mixing/filtering, plus ready-to-use `FmChip` mono mix
+- **Yamaha YM2149 / AY-3-8910-compatible SSG** (`feature = "ssg"`, enabled via `opn`)
+  - Standalone 3-channel tone/noise/envelope generator with unipolar `ANALOG A/B/C` outputs
 - **Oki MSM6258V ADPCM** (`feature = "adpcm"`, enabled by default) — see [docs/ADPCM.md](docs/ADPCM.md)
   - 4-bit ADPCM decoder with 49-step table, 12-bit signed output, and DMA request (`DRQ`) handshake
-  - `BiquadLpf` / `AdpcmLpf` 2nd-order Direct Form II Transposed Butterworth reconstruction filter
-- *(Planned: OPN / YM2203, OPNA / YM2608, OPN2 / YM2612, etc.)*
+- *(Planned: OPNA / YM2608, OPN2 / YM2612, etc.)*
 
 ## Utilities (`fmpack::util`)
 
 - `ClockDivider` (`no_std`): Exact rational cycle-to-clock / cycle-to-sample accumulator
 - `RationalResampler` (`no_std`): Zero-drift fixed-ratio rational stereo linear resampler
+- `BiquadLpf`, `OnePoleLpf`, `DcBlocker` (`no_std`): Board-level analog reconstruction filters and AC-coupling DC blocker (including X68000 ADPCM Butterworth LPF preset)
+- `StereoMixer` (`no_std`): Fixed-point Q8 stereo/mono board-level mixer with per-source gain and panning
 - `RegEvent`, `SampleEvent` (`no_std`): Timestamped register and PCM level events
 - `EventPlayer<C: FmChip>`, `SampleEventPlayer` (`alloc`): Sample-accurate offloaded playback with backlog skip/catch-up
 - `OffloadWorker<C: FmChip>` (`std`): Dedicated background synthesis thread with buffer reuse
@@ -29,7 +36,9 @@ High-fidelity `no_std` FM and ADPCM sound chip emulation library in Rust.
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `opm`   | yes     | Yamaha YM2151 (OPM) |
-| `adpcm` | yes     | Oki MSM6258V ADPCM + `BiquadLpf` |
+| `opn`   | yes     | Yamaha YM2203 (OPN, implies `ssg`) |
+| `ssg`   | via `opn` | Yamaha YM2149 / AY-3-8910-compatible SSG |
+| `adpcm` | yes     | Oki MSM6258V ADPCM |
 | `alloc` | via `std` | `EventPlayer`, `SampleEventPlayer` |
 | `std`   | yes     | `OffloadWorker` (implies `alloc`) |
 

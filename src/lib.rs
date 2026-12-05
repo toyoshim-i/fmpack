@@ -1,8 +1,10 @@
-//! High-fidelity `no_std` FM and ADPCM sound chip emulation library.
+//! High-fidelity `no_std` FM, SSG, and ADPCM sound chip emulation library.
 //!
 //! # Features
 //! - `opm` (default): Yamaha YM2151 (OPM) 8-channel 4-operator FM synthesizer
-//! - `adpcm` (default): Oki MSM6258V 4-bit ADPCM voice synthesizer and 2nd-order Butterworth LPF
+//! - `opn` (default, implies `ssg`): Yamaha YM2203 (OPN) 3-channel 4-operator FM + 3-channel SSG synthesizer
+//! - `ssg` (via `opn`): Yamaha YM2149 / AY-3-8910-compatible 3-channel SSG core
+//! - `adpcm` (default): Oki MSM6258V 4-bit ADPCM voice synthesizer
 //! - `alloc`: Enables heap-backed utilities (`EventPlayer`, `SampleEventPlayer`)
 //! - `std` (default, implies `alloc`): Enables multi-threaded `OffloadWorker`
 
@@ -19,6 +21,12 @@ pub mod util;
 
 #[cfg(feature = "opm")]
 pub mod opm;
+
+#[cfg(feature = "ssg")]
+pub mod ssg;
+
+#[cfg(feature = "opn")]
+pub mod opn;
 
 #[cfg(feature = "adpcm")]
 pub mod adpcm;

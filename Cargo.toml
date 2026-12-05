@@ -4,16 +4,18 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 authors = ["Takashi Toyoshima <toyoshim@gmail.com>"]
-description = "High-fidelity no_std FM and ADPCM sound chip emulation library (Yamaha YM2151 OPM, Oki MSM6258V ADPCM, and utilities)"
+description = "High-fidelity no_std FM, SSG, and ADPCM sound chip emulation library (YM2151 OPM, YM2203 OPN, YM2149 SSG, MSM6258V ADPCM, and utilities)"
 repository = "https://github.com/toyoshim-i/fmpack"
 homepage = "https://github.com/toyoshim-i/fmpack"
-keywords = ["fm", "synth", "ym2151", "opm", "adpcm"]
+keywords = ["fm", "synth", "ym2151", "ym2203", "opn"]
 categories = ["emulators", "multimedia::audio", "no-std"]
 readme = "README.md"
 
 [features]
-default = ["opm", "adpcm", "std"]
+default = ["opm", "opn", "adpcm", "std"]
 opm = []
+opn = ["ssg"]
+ssg = []
 adpcm = []
 alloc = []
 std = ["alloc"]
