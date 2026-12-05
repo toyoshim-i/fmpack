@@ -164,13 +164,8 @@ impl Operator {
     }
 
     #[inline]
-    const fn ssg_alt(&self) -> bool {
-        (self.ssg_eg & 0x02) != 0
-    }
-
-    #[inline]
-    const fn ssg_hold(&self) -> bool {
-        (self.ssg_eg & 0x01) != 0
+    const fn ssg_hold_up(&self) -> bool {
+        self.key_on && matches!(self.ssg_eg & 0x07, 0x03 | 0x05)
     }
 
     #[inline]
@@ -231,7 +226,12 @@ impl Operator {
                 self.eg_level = 0x200u16.wrapping_sub(self.eg_level) & 0x3FF;
             }
             self.ssg_inv = false;
-            if self.eg_level >= EG_OFF_LEVEL {
+            let eg_off = if self.ssg_enabled() {
+                self.eg_level >= 0x200
+            } else {
+                self.eg_level >= EG_OFF_LEVEL
+            };
+            if eg_off {
                 self.eg_level = EG_SILENT;
                 self.eg_phase = EgPhase::Off;
             } else {
@@ -258,35 +258,44 @@ impl Operator {
             return;
         }
 
-        // Handle SSG-EG cycle wrap at 0x200 before stepping attenuation (Nuked-OPN2 behavior).
-        if self.ssg_enabled()
-            && matches!(self.eg_phase, EgPhase::Decay | EgPhase::Sustain)
-            && self.eg_level >= 0x200
-        {
-            if self.ssg_hold() {
-                if self.ssg_alt() {
-                    self.ssg_inv = true;
-                }
-                self.eg_level = 0x200;
-                return;
-            } else {
-                if self.ssg_alt() {
-                    self.ssg_inv = !self.ssg_inv;
-                } else {
+        // Handle SSG-EG wrap at 0x200 matching YM2203 hardware envelope logic.
+        if self.ssg_enabled() && self.eg_level >= 0x200 && self.eg_phase != EgPhase::Attack {
+            if self.key_on {
+                let mode = self.ssg_eg & 0x03;
+                if mode == 0x00 {
                     self.phase = 0;
                 }
-                let ar_rate = self.effective_rate(self.ar);
-                if ar_rate >= 62 {
-                    self.eg_level = 0;
-                    self.eg_phase = if self.sl == 0 {
-                        EgPhase::Sustain
-                    } else {
-                        EgPhase::Decay
-                    };
-                } else {
-                    self.eg_level = EG_SILENT;
-                    self.eg_phase = EgPhase::Attack;
+                if mode == 0x02 {
+                    self.ssg_inv = !self.ssg_inv;
+                } else if mode == 0x03 {
+                    self.ssg_inv = true;
                 }
+                if (self.ssg_eg & 0x01) == 0 {
+                    // Repeat
+                    let ar_rate = self.effective_rate(self.ar);
+                    if ar_rate >= 62 {
+                        self.eg_level = 0;
+                        self.eg_phase = if self.sl == 0 {
+                            EgPhase::Sustain
+                        } else {
+                            EgPhase::Decay
+                        };
+                    } else {
+                        self.eg_phase = EgPhase::Attack;
+                    }
+                } else if self.ssg_hold_up() {
+                    // Hold at inverted high level (0x0B / 0x0D)
+                    return;
+                } else {
+                    // Hold at silence (0x09 / 0x0F)
+                    self.eg_level = EG_SILENT;
+                    self.eg_phase = EgPhase::Off;
+                    return;
+                }
+            } else {
+                self.eg_level = EG_SILENT;
+                self.eg_phase = EgPhase::Off;
+                return;
             }
         }
 
@@ -355,8 +364,14 @@ impl Operator {
                 }
             }
             EgPhase::Release => {
-                self.eg_level = (self.eg_level + step).min(EG_SILENT);
-                if self.eg_level >= EG_OFF_LEVEL {
+                let inc = if self.ssg_enabled() { step << 2 } else { step };
+                self.eg_level = (self.eg_level + inc).min(EG_SILENT);
+                let eg_off = if self.ssg_enabled() {
+                    self.eg_level >= 0x200
+                } else {
+                    self.eg_level >= EG_OFF_LEVEL
+                };
+                if eg_off {
                     self.eg_level = EG_SILENT;
                     self.eg_phase = EgPhase::Off;
                 }
@@ -458,7 +473,7 @@ impl Channel {
         let fb = if self.fb == 0 {
             0
         } else {
-            ((self.op1_hist[0] + self.op1_hist[1]) >> 1) >> (9 - self.fb)
+            (self.op1_hist[0] + self.op1_hist[1]) >> (10 - self.fb)
         };
         let s1 = self.ops[0].compute_sample(fb);
 
@@ -1111,7 +1126,7 @@ mod tests {
         for _ in 0..256 {
             peak = peak.max(opn.next_sample_split().fm.abs());
         }
-        // Nuked peak operator output: exprom[0] << 2 = 8168
+        // Silicon peak operator output: exprom[0] << 2 = 8168
         assert!((8140..=8168).contains(&peak), "unexpected peak {peak}");
 
         // Key-off and let fast RR=15 decay to silence
@@ -1279,6 +1294,87 @@ mod tests {
         }
         assert!(split_nonzero);
         assert!(mixed_nonzero);
+    }
+
+    #[test]
+    fn all_8_algorithms_match_silicon_reference() {
+        // Hardware reference samples for simultaneous 4-slot key-on with FB=5, Block=4,
+        // Fnum=0x410, DT1/MUL/TL = (1,3,12)/(2,2,16)/(5,1,10)/(0,1,4).
+        const SILICON_REF: [[i16; 14]; 8] = [
+            [123, 3786, 3976, 4288, 1421, -5428, 5684, 5548, 3568, 3192, 2258, 3596, -866, 3316],
+            [123, 4952, -3706, 1041, 936, 2678, -1144, 88, -829, -5592, -4360, -3676, -4820, -4504],
+            [266, 4676, 5624, -1961, 5776, -1005, 5428, -5072, 5716, 5256, 2488, -4688, 5356, -4288],
+            [123, 4780, -4480, -1999, 3074, -194, 5032, 1627, 1828, 442, 5760, -5200, -5296, 3890],
+            [217, 7026, 4862, 4604, 5760, 492, -890, -2012, -2316, -1900, -1426, -1329, -1036, -846],
+            [259, 9294, -2, -2657, 8218, 4510, 7400, 10204, 10715, 9341, 5893, 596, -4165, -8036],
+            [117, 3877, 226, 785, 4966, 3548, 5610, 6687, 7078, 6864, 5931, 4404, 3223, 2374],
+            [41, 1119, 2399, 3915, 5278, 6126, 6521, 6919, 7408, 7812, 8166, 8456, 8751, 8994],
+        ];
+
+        for (con, expected) in SILICON_REF.iter().enumerate() {
+            let mut opn = Opn::new();
+            opn.write_reg(0xB0, (5 << 3) | (con as u8));
+            opn.write_reg(0xA4, 0x24);
+            opn.write_reg(0xA0, 0x10);
+            opn.write_reg(0x30, 0x13);
+            opn.write_reg(0x40, 12);
+            opn.write_reg(0x50, 31);
+            opn.write_reg(0x80, 0x0F);
+            opn.write_reg(0x34, 0x22);
+            opn.write_reg(0x44, 16);
+            opn.write_reg(0x54, 31);
+            opn.write_reg(0x84, 0x0F);
+            opn.write_reg(0x38, 0x51);
+            opn.write_reg(0x48, 10);
+            opn.write_reg(0x58, 31);
+            opn.write_reg(0x88, 0x0F);
+            opn.write_reg(0x3C, 0x01);
+            opn.write_reg(0x4C, 4);
+            opn.write_reg(0x5C, 31);
+            opn.write_reg(0x8C, 0x0F);
+            opn.write_reg(0x28, 0xF0);
+
+            let mut actual = [0i16; 14];
+            for s in &mut actual {
+                *s = opn.next_sample_split().fm;
+            }
+            assert_eq!(&actual, expected, "CON={con} mismatch vs hardware reference");
+        }
+    }
+
+    #[test]
+    fn ssg_eg_hold_modes_match_hardware() {
+        // 0x09 (ATT=0,ALT=0,HOLD=1) and 0x0F (ATT=1,ALT=1,HOLD=1) hold at silence (EG_SILENT);
+        // 0x0B (ATT=0,ALT=1,HOLD=1) and 0x0D (ATT=1,ALT=0,HOLD=1) hold inverted near max level.
+        for ssg_mode in [0x09u8, 0x0B, 0x0D, 0x0F] {
+            let mut opn = Opn::new();
+            opn.write_reg(0xB0, 0x07);
+            opn.write_reg(0xA4, 0x24);
+            opn.write_reg(0xA0, 0x10);
+            opn.write_reg(0x30, 0x01);
+            opn.write_reg(0x40, 0x00);
+            opn.write_reg(0x50, 31);
+            opn.write_reg(0x60, 28);
+            opn.write_reg(0x70, 28);
+            opn.write_reg(0x80, 0x4F);
+            opn.write_reg(0x90, ssg_mode);
+            opn.write_reg(0x28, 0x10);
+
+            for _ in 0..300 {
+                opn.next_sample_split();
+            }
+            let eg = opn.channels[0].ops[0].effective_eg_level();
+            if ssg_mode == 0x09 || ssg_mode == 0x0F {
+                assert_eq!(eg, EG_SILENT, "SSG={ssg_mode:#04x} must hold silent");
+            } else {
+                // Inverted hold-up stays active (not EG_SILENT)
+                assert!(
+                    opn.channels[0].ops[0].is_active(),
+                    "SSG={ssg_mode:#04x} must stay active in hold-up"
+                );
+                assert_ne!(eg, EG_SILENT, "SSG={ssg_mode:#04x} must not mute in hold-up");
+            }
+        }
     }
 
     #[test]

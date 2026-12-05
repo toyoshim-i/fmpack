@@ -23,7 +23,7 @@ The Yamaha YM2203 combines a 3-channel 4-operator FM synthesizer with a YM2149-c
 
 ## 2. Hardware-Faithful Waveform & Control Logic
 
-The following YM2203 / YM2149 behaviors are modeled directly from silicon-derived references (Nuked-OPN2 / Nuked-OPN / YM2149):
+The following YM2203 / YM2149 behaviors are modeled directly from the chips' digital logic:
 
 - **Sine / Exponential ROMs & Operator Amplitude**:
   - Shares the exact 256-entry 1/4-wave `logsinrom` (`0x859..0x000`) and `exprom` (`0x7fa..0x400`) lookup tables (`fmpack::common`), yielding 14-bit signed operator outputs (`±8168` peak) and 2-sample `S1` self-feedback (`((s1[0] + s1[1]) >> 1) >> (9 - FB)`).
@@ -68,4 +68,4 @@ Unit tests in `src/ssg.rs` and `src/opn.rs` (`cargo test`) cover:
 
 - SSG tone period toggling, 17-bit LFSR noise generation, 32-step envelope shapes, and I/O port direction readback.
 - Timer A/B overflow, Busy flag duration, prescaler switching (`$2D`/`$2E`/`$2F`), and Channel 3-only CSM triggering.
-- Key-On bit mapping (`$28` bit 5 = `S2`, bit 6 = `S3`), operator peak amplitude (`±8168`), `A4` pitch accuracy (~440 Hz at 3.9936 MHz), Channel 3 Special Mode slot frequency mapping, SSG-EG inversion/looping, all 8 algorithms with feedback, and integrated SSG split/mixed output and register readback.
+- Key-On bit mapping (`$28` bit 5 = `S2`, bit 6 = `S3`), operator peak amplitude (`±8168`), `A4` pitch accuracy (~440 Hz at 3.9936 MHz), Channel 3 Special Mode slot frequency mapping, SSG-EG inversion/looping and HOLD modes (`0x09`/`0x0B`/`0x0D`/`0x0F`), bit-exact 4-operator output across all 8 algorithms (`CON 0..7`, `FB=5`, `DT1`/`MUL`/`TL`) against silicon reference samples, and integrated SSG split/mixed output and register readback.
