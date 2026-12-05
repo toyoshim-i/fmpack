@@ -32,42 +32,41 @@ use fmpack::ssg::Ssg;
 use fmpack::util::clock::ClockDivider;
 use fmpack::util::filter::{DcBlocker, OnePoleLpf};
 use fmpack::util::mixer::{StereoMixer, GAIN_UNITY};
+use fmpack::util::resampler::RationalResampler;
 
 // ---------------------------------------------------------------------------
-// Chip instances wrapped with exact fractional stepping to host output rate
+// Chip instances wrapped with exact rational resampling to host output rate
 // ---------------------------------------------------------------------------
 
 struct OpnInstance {
     chip: Opn,
     clock_hz: u32,
-    sample_div: ClockDivider,
+    resampler: RationalResampler,
     last_fm_div: u32,
     dc_blocker: [DcBlocker; 3],
     ssg_lpf: [OnePoleLpf; 3],
-    current: (i16, i16),
 }
 
 impl OpnInstance {
     fn new(clock_hz: u32, out_rate: u32) -> Self {
         let chip = Opn::new();
         let fm_div = chip.fm_clock_divider();
-        let native_rate = (clock_hz / fm_div).max(1);
+        let native_rate = (clock_hz as f32) / (fm_div as f32);
         Self {
             chip,
             clock_hz,
-            sample_div: ClockDivider::new(native_rate as u64, out_rate as u64),
+            resampler: RationalResampler::new(clock_hz, fm_div * out_rate),
             last_fm_div: fm_div,
             dc_blocker: [
-                DcBlocker::from_cutoff(20.0, native_rate as f32),
-                DcBlocker::from_cutoff(20.0, native_rate as f32),
-                DcBlocker::from_cutoff(20.0, native_rate as f32),
+                DcBlocker::from_cutoff(20.0, native_rate),
+                DcBlocker::from_cutoff(20.0, native_rate),
+                DcBlocker::from_cutoff(20.0, native_rate),
             ],
             ssg_lpf: [
-                OnePoleLpf::from_cutoff(12_000.0, native_rate as f32),
-                OnePoleLpf::from_cutoff(12_000.0, native_rate as f32),
-                OnePoleLpf::from_cutoff(12_000.0, native_rate as f32),
+                OnePoleLpf::from_cutoff(12_000.0, native_rate),
+                OnePoleLpf::from_cutoff(12_000.0, native_rate),
+                OnePoleLpf::from_cutoff(12_000.0, native_rate),
             ],
-            current: (0, 0),
         }
     }
 
@@ -76,41 +75,43 @@ impl OpnInstance {
         let fm_div = self.chip.fm_clock_divider();
         if fm_div != self.last_fm_div {
             self.last_fm_div = fm_div;
-            let native_rate = (self.clock_hz / fm_div).max(1);
-            self.sample_div = ClockDivider::new(native_rate as u64, out_rate as u64);
+            self.resampler = RationalResampler::new(self.clock_hz, fm_div * out_rate);
         }
     }
 
     fn next_out_sample(&mut self) -> (i16, i16) {
-        let steps = self.sample_div.advance(1);
-        for _ in 0..steps {
-            let split = self.chip.next_sample_split();
-            let mut mix = StereoMixer::new();
-            mix.add_mono(split.fm, GAIN_UNITY);
-            for ch in 0..3 {
-                let ac = self.dc_blocker[ch].process(split.ssg[ch]);
-                let filt = self.ssg_lpf[ch].process(ac);
-                mix.add_mono(filt, GAIN_UNITY);
-            }
-            self.current = mix.finish();
-        }
-        self.current
+        let mut frame = [(0i16, 0i16); 1];
+        let chip = &mut self.chip;
+        let dc_blocker = &mut self.dc_blocker;
+        let ssg_lpf = &mut self.ssg_lpf;
+        self.resampler.fill_stereo(
+            || {
+                let split = chip.next_sample_split();
+                let mut mix = StereoMixer::new();
+                mix.add_mono(split.fm, GAIN_UNITY);
+                for ch in 0..3 {
+                    let ac = dc_blocker[ch].process(split.ssg[ch]);
+                    let filt = ssg_lpf[ch].process(ac);
+                    mix.add_mono(filt, GAIN_UNITY);
+                }
+                Some(mix.finish())
+            },
+            &mut frame,
+        );
+        frame[0]
     }
 }
 
 struct OpmInstance {
     chip: Opm,
-    sample_div: ClockDivider,
-    current: (i16, i16),
+    resampler: RationalResampler,
 }
 
 impl OpmInstance {
     fn new(clock_hz: u32, out_rate: u32) -> Self {
-        let native_rate = (clock_hz / OPM_CLOCK_DIVIDER).max(1);
         Self {
             chip: Opm::new(),
-            sample_div: ClockDivider::new(native_rate as u64, out_rate as u64),
-            current: (0, 0),
+            resampler: RationalResampler::new(clock_hz, OPM_CLOCK_DIVIDER * out_rate),
         }
     }
 
@@ -119,11 +120,10 @@ impl OpmInstance {
     }
 
     fn next_out_sample(&mut self) -> (i16, i16) {
-        let steps = self.sample_div.advance(1);
-        for _ in 0..steps {
-            self.current = self.chip.next_sample();
-        }
-        self.current
+        let mut frame = [(0i16, 0i16); 1];
+        let chip = &mut self.chip;
+        self.resampler.fill_stereo(|| Some(chip.next_sample()), &mut frame);
+        frame[0]
     }
 }
 
@@ -136,11 +136,10 @@ struct SsgInstance {
 
 impl SsgInstance {
     fn new(clock_hz: u32, out_rate: u32) -> Self {
-        // YM2149 internal divider is clock / 8
-        let tick_rate = (clock_hz / 8).max(1);
+        // YM2149 internal half-period divider is clock / 8 (exact rational ratio)
         Self {
             chip: Ssg::new(),
-            tick_div: ClockDivider::new(tick_rate as u64, out_rate as u64),
+            tick_div: ClockDivider::new(clock_hz as u64, 8 * (out_rate as u64)),
             dc_blocker: [
                 DcBlocker::from_cutoff(20.0, out_rate as f32),
                 DcBlocker::from_cutoff(20.0, out_rate as f32),

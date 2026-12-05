@@ -40,11 +40,11 @@ pub const OPN_BUSY_CLOCKS: u32 = 32;
 /// YM2203 internal clock prescaler configuration (`$2D`, `$2E`, `$2F`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpnPrescaler {
-    /// Default reset mode (`$2D`): FM = `clock / 72`, SSG internal tick = `clock / 32`.
+    /// Default reset mode (`$2D`): FM = `clock / 72`, SSG internal tick = `clock / 16`.
     Div6,
-    /// Medium speed (`$2E`): FM = `clock / 36`, SSG internal tick = `clock / 16`.
+    /// Medium speed (`$2E`): FM = `clock / 36`, SSG internal tick = `clock / 8`.
     Div3,
-    /// High speed (`$2F`): FM = `clock / 24`, SSG internal tick = `clock / 8`.
+    /// High speed (`$2F`): FM = `clock / 24`, SSG internal tick = `clock / 4`.
     Div2,
 }
 
@@ -59,13 +59,13 @@ impl OpnPrescaler {
         }
     }
 
-    /// Master clock cycles per SSG internal tick (`ssg_clk / 8`).
+    /// Master clock cycles per SSG internal half-period tick (tone frequency = `clock / (2 * div * TP)`).
     #[inline]
     pub const fn ssg_tick_divider(self) -> u32 {
         match self {
-            Self::Div6 => 32,
-            Self::Div3 => 16,
-            Self::Div2 => 8,
+            Self::Div6 => 16,
+            Self::Div3 => 8,
+            Self::Div2 => 4,
         }
     }
 }
@@ -616,9 +616,17 @@ impl Opn {
     }
 
     /// Latches the target register address (YM2203 `A0 = 0` write).
+    ///
+    /// Prescaler select registers (`$2D`, `$2E`, `$2F`) take effect on address write as on hardware.
     #[inline]
     pub fn write_addr(&mut self, addr: u8) {
         self.addr_latch = addr;
+        match addr {
+            0x2D => self.prescaler = OpnPrescaler::Div6,
+            0x2E => self.prescaler = OpnPrescaler::Div3,
+            0x2F => self.prescaler = OpnPrescaler::Div2,
+            _ => {}
+        }
     }
 
     /// Returns the currently latched register address.
@@ -1375,6 +1383,30 @@ mod tests {
                 assert_ne!(eg, EG_SILENT, "SSG={ssg_mode:#04x} must not mute in hold-up");
             }
         }
+    }
+
+    #[test]
+    fn ssg_a4_period_produces_expected_pc88_frequency() {
+        let mut opn = Opn::new();
+        // PC-8801 (3.9936 MHz, Div6): f = 3_993_600 / (32 * 284) = ~439.4 Hz (A4)
+        opn.write_reg(0x00, (284u16 & 0xFF) as u8);
+        opn.write_reg(0x01, (284u16 >> 8) as u8);
+        opn.write_reg(0x07, 0x3E); // Enable Tone A only
+        opn.write_reg(0x08, 0x0F); // Max volume
+
+        let mut prev_hi = false;
+        let mut cycles = 0usize;
+        for i in 0..OPN_SAMPLE_RATE_PC88 {
+            let hi = opn.next_sample_split().ssg[0] > 2048;
+            if i > 0 && !prev_hi && hi {
+                cycles += 1;
+            }
+            prev_hi = hi;
+        }
+        assert!(
+            (437..=442).contains(&cycles),
+            "expected ~439 Hz for SSG TP=284 at 3.9936 MHz, got {cycles} Hz"
+        );
     }
 
     #[test]

@@ -9,9 +9,9 @@ This document describes the architecture, hardware fidelity, and known differenc
 The Yamaha YM2203 combines a 3-channel 4-operator FM synthesizer with a YM2149-compatible 3-channel SSG (Software-Controlled Sound Generator) and two 8-bit I/O ports.
 
 - **Clock Prescaler (`$2D`, `$2E`, `$2F`)**:
-  - `$2D` (power-on default, 1/6): FM = `clock / 72` (e.g., **55,467 Hz** at 3.9936 MHz on PC-8801 / PC-9801-26K), SSG internal tick = `clock / 32`.
-  - `$2E` (1/3): FM = `clock / 36`, SSG internal tick = `clock / 16`.
-  - `$2F` (1/2): FM = `clock / 24`, SSG internal tick = `clock / 8`.
+  - `$2D` (power-on default, 1/6): FM = `clock / 72` (e.g., **55,467 Hz** at 3.9936 MHz on PC-8801 / PC-9801-26K), SSG internal tick = `clock / 16` (tone frequency = `clock / (32 * TP)`).
+  - `$2E` (1/3): FM = `clock / 36`, SSG internal tick = `clock / 8`.
+  - `$2F` (1/2): FM = `clock / 24`, SSG internal tick = `clock / 4`.
 - **Split Physical-Pin Output vs. Convenience Mix**:
   - On real hardware, YM2203 does not mix FM and SSG internally: FM is streamed digitally to an external **YM3014** mono DAC, while SSG drives three separate unipolar analog pins (`ANALOG A`, `ANALOG B`, `ANALOG C`) mixed by board-specific external analog circuitry.
   - `next_sample_split()` / `render_sample_split()` return `OpnSample { fm, ssg: [A, B, C] }` so emulators can apply board-specific gains, panning (e.g. ABC stereo), DC blocking, and RC/Butterworth filtering via `fmpack::util::{mixer, filter}`.
