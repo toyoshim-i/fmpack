@@ -1434,6 +1434,86 @@ mod tests {
     }
 
     #[test]
+    fn con2_pipeline_and_logsin_match_nuked_reference() {
+        let mut opm = Opm::new();
+        let regs: &[(u8, u8)] = &[
+            (0x20, 0xC2), (0x28, 0x5E), (0x30, 0x00),
+            (0x40, 3), (0x60, 15), (0x80, 31), (0xE0, 15),
+            (0x48, 3), (0x68, 19), (0x88, 31), (0xE8, 15),
+            (0x50, 2), (0x70, 8),  (0x90, 31), (0xF0, 15),
+            (0x58, 3), (0x78, 14), (0x98, 31), (0xF8, 15),
+            (0x08, 0x78),
+        ];
+        for &(r, v) in regs {
+            opm.write_reg(r, v);
+        }
+        let samples = [
+            opm.next_sample().1,
+            opm.next_sample().1,
+            opm.next_sample().1,
+            opm.next_sample().1,
+            opm.next_sample().1,
+            opm.next_sample().1,
+        ];
+        // Nuked-OPM op_out[5] for C2 on samples 0..6: [81, -2396, 740, 798, 2410, -1658]
+        assert_eq!(samples, [81, -2396, 740, 798, 2410, -1658]);
+    }
+
+    #[test]
+    fn lfo_waveforms_and_noise_amplitude_match_nuked() {
+        // Triangle LFO starts at max AM attenuation (~1012 at AMD=127) and 0 PM after reset.
+        let mut opm = Opm::new();
+        opm.write_reg(0x01, 0x02);
+        opm.write_reg(0x18, 0x80);
+        opm.write_reg(0x19, 0x80 | 127);
+        opm.write_reg(0x19, 127);
+        opm.write_reg(0x1B, 0x02);
+        opm.write_reg(0x01, 0x00);
+        opm.step_lfo_and_noise();
+        assert_eq!(opm.lfo_pm, 0);
+        assert!((1000..=1016).contains(&opm.lfo_am), "tri initial lfo_am={}", opm.lfo_am);
+
+        // Noise Ch 7 C2 linear peak is <= 2046 (Nuked-OPM: ±2044).
+        let mut nopm = Opm::new();
+        nopm.write_reg(0x0F, 0x9F);
+        nopm.write_reg(0x27, 0xC7);
+        nopm.write_reg(0x7F, 0x00);
+        nopm.write_reg(0x9F, 0x1F);
+        nopm.write_reg(0x08, 0x47);
+        let mut peak = 0i16;
+        for _ in 0..64 {
+            peak = peak.max(nopm.next_sample().0.abs());
+        }
+        assert!((2040..=2046).contains(&peak), "noise peak={peak}");
+
+        // LFO wave 3 (Noise) must sample-and-hold on LFO clock ticks, not change every sample.
+        let mut lopm = Opm::new();
+        lopm.write_reg(0x01, 0x02);
+        lopm.write_reg(0x18, 0xC6);
+        lopm.write_reg(0x19, 0xFF);
+        lopm.write_reg(0x19, 127);
+        lopm.write_reg(0x1B, 0x03);
+        lopm.write_reg(0x01, 0x00);
+        lopm.step_lfo_and_noise();
+        let initial_pm = lopm.lfo_pm;
+        let initial_am = lopm.lfo_am;
+        for _ in 0..30 {
+            lopm.step_lfo_and_noise();
+            assert_eq!(lopm.lfo_pm, initial_pm);
+            assert_eq!(lopm.lfo_am, initial_am);
+        }
+        let mut changed = false;
+        for _ in 0..100 {
+            lopm.step_lfo_and_noise();
+            if lopm.lfo_pm != initial_pm || lopm.lfo_am != initial_am {
+                changed = true;
+                break;
+            }
+        }
+        assert!(changed, "wave 3 noise LFO should update on LFO clock ticks");
+    }
+
+    #[test]
     fn ct1_and_ct2_reflect_register_1b() {
         let mut opm = Opm::new();
         assert!(!opm.ct1());
