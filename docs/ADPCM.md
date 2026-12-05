@@ -1,6 +1,6 @@
 # Oki MSM6258V ADPCM Emulation
 
-This document describes the behavior and known limitations of `fmpack::adpcm::{Msm6258v, BiquadLpf}`.
+This document describes the behavior and known limitations of `fmpack::adpcm::Msm6258v`.
 
 ---
 
@@ -11,8 +11,8 @@ This document describes the behavior and known limitations of `fmpack::adpcm::{M
   - Packed bytes are latched via `write_data(byte)` and decoded low nibble first, then high nibble on each `step_sample()` call.
   - `dma_request()` models the hardware `DRQ` handshake (`active && !has_byte`), asserting immediately on playback start and re-asserting after both nibbles of a byte have been consumed.
   - `signal_i16()` scales the 12-bit signal by `<< 3` (`-16384..=16376`) for clean 0.50:0.50 headroom when mixed alongside 16-bit FM audio.
-- **`BiquadLpf` / `AdpcmLpf`**:
-  - `no_std` 2nd-order Direct Form II Transposed biquad filter with an `x68000_adpcm_62500hz()` preset (`fc = 6,800 Hz`, `fs = 62,500 Hz`, `Q = 1/sqrt(2)` Butterworth) modeling the X68000's active analog reconstruction filter.
+- **External Reconstruction Filtering**:
+  - Board-level analog filtering (such as the Sharp X68000's `fc = 6,800 Hz`, `fs = 62,500 Hz` 2nd-order Butterworth filter) lives in `fmpack::util::filter::BiquadLpf::x68000_adpcm_62500hz()`, separate from the chip core.
 
 ---
 

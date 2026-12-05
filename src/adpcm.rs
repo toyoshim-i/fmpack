@@ -1,4 +1,4 @@
-//! Oki MSM6258V 4-bit ADPCM voice synthesizer and 2nd-order Butterworth low-pass filter.
+//! Oki MSM6258V 4-bit ADPCM voice synthesizer.
 
 const STEP_SIZE_TABLE: [i32; 49] = [
     16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
@@ -10,108 +10,6 @@ const STEP_SIZE_TABLE: [i32; 49] = [
 const STEP_INDEX_ADJ: [isize; 16] = [
     -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8,
 ];
-
-#[inline]
-const fn f32_abs(x: f32) -> f32 {
-    if x < 0.0 { -x } else { x }
-}
-
-#[inline]
-fn round_to_i16(y: f32) -> i16 {
-    let clamped = if y > i16::MAX as f32 {
-        i16::MAX as f32
-    } else if y < i16::MIN as f32 {
-        i16::MIN as f32
-    } else {
-        y
-    };
-    if clamped >= 0.0 {
-        (clamped + 0.5) as i16
-    } else {
-        (clamped - 0.5) as i16
-    }
-}
-
-/// 2nd-order Direct Form II Transposed biquad low-pass filter (`no_std`).
-///
-/// [`BiquadLpf::x68000_adpcm_62500hz`] (also [`Default::default`]) provides the
-/// `fc = 6,800 Hz`, `fs = 62,500 Hz`, `Q = 1/sqrt(2)` Butterworth reconstruction filter
-/// modeling the Sharp X68000's MSM6258V analog active filter.
-#[derive(Debug, Clone, Copy)]
-pub struct BiquadLpf {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
-}
-
-/// Alias for [`BiquadLpf`] used for ADPCM analog reconstruction filtering.
-pub type AdpcmLpf = BiquadLpf;
-
-impl Default for BiquadLpf {
-    fn default() -> Self {
-        Self::x68000_adpcm_62500hz()
-    }
-}
-
-impl BiquadLpf {
-    /// Creates a biquad filter with custom normalized Direct Form II Transposed coefficients.
-    pub const fn new(b0: f32, b1: f32, b2: f32, a1: f32, a2: f32) -> Self {
-        Self {
-            b0,
-            b1,
-            b2,
-            a1,
-            a2,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    /// 2nd-order Butterworth LPF preset for `fc = 6,800 Hz`, `fs = 62,500 Hz`, `Q = 1/sqrt(2)`.
-    pub const fn x68000_adpcm_62500hz() -> Self {
-        // w0 = 2*pi*6800/62500, cos_w0 = 0.77530133, sin_w0 = 0.63159152,
-        // alpha = sin_w0 / sqrt(2) = 0.44660264, a0 = 1 + alpha = 1.44660264.
-        Self::new(
-            0.077_664_27,
-            0.155_328_54,
-            0.077_664_27,
-            -1.071_892_6,
-            0.382_549_67,
-        )
-    }
-
-    /// Clears the internal filter delay state.
-    #[inline]
-    pub fn reset(&mut self) {
-        self.z1 = 0.0;
-        self.z2 = 0.0;
-    }
-
-    /// Returns `true` when both filter delay registers have settled to exact zero.
-    #[inline]
-    pub const fn is_settled(&self) -> bool {
-        self.z1 == 0.0 && self.z2 == 0.0
-    }
-
-    /// Filters one PCM sample.
-    #[inline]
-    pub fn process(&mut self, input: i16) -> i16 {
-        if input == 0 && f32_abs(self.z1) < 1e-3 && f32_abs(self.z2) < 1e-3 {
-            self.z1 = 0.0;
-            self.z2 = 0.0;
-            return 0;
-        }
-        let x = input as f32;
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        round_to_i16(y)
-    }
-}
 
 /// Oki MSM6258V 4-bit ADPCM voice synthesizer core.
 #[derive(Debug, Clone)]
@@ -289,26 +187,5 @@ mod tests {
 
         assert!(adpcm.step_sample().is_some());
         assert!(adpcm.dma_request());
-    }
-
-    #[test]
-    fn biquad_lpf_preserves_dc_and_attenuates_high_frequency() {
-        let mut lpf = AdpcmLpf::x68000_adpcm_62500hz();
-        let mut y = 0i16;
-        for _ in 0..256 {
-            y = lpf.process(10_000);
-        }
-        assert!((9_995..=10_005).contains(&y), "DC output={y}");
-
-        lpf.reset();
-        let mut peak = 0i16;
-        for i in 0..256 {
-            let x = if (i & 2) == 0 { 10_000 } else { -10_000 };
-            let out = lpf.process(x);
-            if i >= 64 {
-                peak = peak.max(out.abs());
-            }
-        }
-        assert!(peak < 3_500, "15.625 kHz peak={peak} was not attenuated");
     }
 }
