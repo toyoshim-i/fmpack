@@ -28,6 +28,7 @@ use flate2::read::GzDecoder;
 
 use fmpack::opm::{Opm, OPM_CLOCK_DIVIDER};
 use fmpack::opn::{Opn, OPN_DEFAULT_SSG_GAIN_Q8};
+use fmpack::opna::Opna;
 use fmpack::ssg::Ssg;
 use fmpack::util::clock::ClockDivider;
 use fmpack::util::filter::{DcBlocker, OnePoleLpf};
@@ -180,8 +181,90 @@ impl SsgInstance {
     }
 }
 
+struct OpnaInstance {
+    chip: Opna,
+    clock_hz: u32,
+    resampler: RationalResampler,
+    last_fm_div: u32,
+    ssg_gain_q8: i32,
+    dc_blocker: [DcBlocker; 3],
+    ssg_lpf: [OnePoleLpf; 3],
+}
+
+impl OpnaInstance {
+    fn new(clock_hz: u32, out_rate: u32, ssg_gain_q8: i32, rhythm_rom: Option<&[u8]>) -> Self {
+        let mut chip = Opna::new_with_ram();
+        if let Some(rom) = rhythm_rom {
+            chip.load_rhythm_rom(rom);
+        }
+        let fm_div = chip.fm_clock_divider();
+        let native_rate = (clock_hz as f32) / (fm_div as f32);
+        Self {
+            chip,
+            clock_hz,
+            resampler: RationalResampler::new(clock_hz, fm_div * out_rate),
+            last_fm_div: fm_div,
+            ssg_gain_q8,
+            dc_blocker: [
+                DcBlocker::from_cutoff(20.0, native_rate),
+                DcBlocker::from_cutoff(20.0, native_rate),
+                DcBlocker::from_cutoff(20.0, native_rate),
+            ],
+            ssg_lpf: [
+                OnePoleLpf::from_cutoff(12_000.0, native_rate),
+                OnePoleLpf::from_cutoff(12_000.0, native_rate),
+                OnePoleLpf::from_cutoff(12_000.0, native_rate),
+            ],
+        }
+    }
+
+    fn write_reg(&mut self, port: u8, reg: u8, val: u8, out_rate: u32) {
+        self.chip.write_reg(port, reg, val);
+        let fm_div = self.chip.fm_clock_divider();
+        if fm_div != self.last_fm_div {
+            self.last_fm_div = fm_div;
+            self.resampler = RationalResampler::new(self.clock_hz, fm_div * out_rate);
+        }
+    }
+
+    fn load_adpcm_b_data(&mut self, start_addr: usize, payload: &[u8]) {
+        if let Some(ram) = self.chip.internal_ram_mut() {
+            for (i, &b) in payload.iter().enumerate() {
+                let idx = (start_addr + i) % ram.len();
+                ram[idx] = b;
+            }
+        }
+    }
+
+    fn next_out_sample(&mut self) -> (i16, i16) {
+        let mut frame = [(0i16, 0i16); 1];
+        let chip = &mut self.chip;
+        let dc_blocker = &mut self.dc_blocker;
+        let ssg_lpf = &mut self.ssg_lpf;
+        let ssg_gain_q8 = self.ssg_gain_q8;
+        self.resampler.fill_stereo(
+            || {
+                let split = chip.next_sample_split();
+                let mut mix = StereoMixer::new();
+                mix.add_stereo(split.fm, GAIN_UNITY);
+                mix.add_stereo(split.rhythm, GAIN_UNITY);
+                mix.add_stereo(split.adpcm_b, GAIN_UNITY);
+                for ch in 0..3 {
+                    let ac = dc_blocker[ch].process(split.ssg[ch]);
+                    let filt = ssg_lpf[ch].process(ac);
+                    mix.add_mono(filt, ssg_gain_q8);
+                }
+                Some(mix.finish())
+            },
+            &mut frame,
+        );
+        frame[0]
+    }
+}
+
 enum SoundDevice {
     Opn(Box<OpnInstance>),
+    Opna(Box<OpnaInstance>),
     Opm(Box<OpmInstance>),
     Ssg(Box<SsgInstance>),
     Unsupported,
@@ -191,6 +274,7 @@ impl SoundDevice {
     fn write(&mut self, port: u8, reg: u8, val: u8, out_rate: u32) {
         match self {
             Self::Opn(opn) if port == 0 => opn.write_reg(reg, val, out_rate),
+            Self::Opna(opna) => opna.write_reg(port, reg, val, out_rate),
             Self::Opm(opm) if port == 0 => opm.write_reg(reg, val),
             Self::Ssg(ssg) if port == 0 => ssg.write_reg(reg, val),
             _ => {}
@@ -200,6 +284,7 @@ impl SoundDevice {
     fn next_out_sample(&mut self) -> (i16, i16) {
         match self {
             Self::Opn(opn) => opn.next_out_sample(),
+            Self::Opna(opna) => opna.next_out_sample(),
             Self::Opm(opm) => opm.next_out_sample(),
             Self::Ssg(ssg) => ssg.next_out_sample(),
             Self::Unsupported => (0, 0),
@@ -226,6 +311,7 @@ enum FormatState {
         pos: usize,
         loop_offset: Option<usize>,
         opn_dev: Option<usize>,
+        opna_dev: Option<usize>,
         opm_dev: Option<usize>,
         ssg_dev: Option<usize>,
         vgm_div: ClockDivider,
@@ -266,6 +352,7 @@ impl Player {
         raw: &[u8],
         out_rate: u32,
         ssg_gain_q8: i32,
+        rhythm_rom: Option<&[u8]>,
         loops: u32,
         max_sec: f64,
         fade_sec: f64,
@@ -284,9 +371,9 @@ impl Player {
             return Err("file too short".into());
         }
         if &data[0..3] == b"S98" {
-            Self::parse_s98(data, out_rate, ssg_gain_q8, loops, max_sec, fade_sec)
+            Self::parse_s98(data, out_rate, ssg_gain_q8, rhythm_rom, loops, max_sec, fade_sec)
         } else if &data[0..4] == b"Vgm " {
-            Self::parse_vgm(data, out_rate, ssg_gain_q8, loops, max_sec, fade_sec)
+            Self::parse_vgm(data, out_rate, ssg_gain_q8, rhythm_rom, loops, max_sec, fade_sec)
         } else {
             Err("unsupported format (expected S98 or VGM/VGZ)".into())
         }
@@ -296,6 +383,7 @@ impl Player {
         data: Vec<u8>,
         out_rate: u32,
         ssg_gain_q8: i32,
+        rhythm_rom: Option<&[u8]>,
         loops: u32,
         max_sec: f64,
         fade_sec: f64,
@@ -331,12 +419,13 @@ impl Player {
 
         let mut devices = Vec::new();
         if device_count == 0 {
-            // S98 default: YM2608/YM2203-compatible OPN @ 3.9936 MHz
-            eprintln!("S98v{}: default YM2203 (OPN) @ 3993600 Hz", ver as char);
-            devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(
-                3_993_600,
+            // S98 default: YM2608 (OPNA) @ 7.9872 MHz
+            eprintln!("S98v{}: default YM2608 (OPNA) @ 7987200 Hz", ver as char);
+            devices.push(SoundDevice::Opna(Box::new(OpnaInstance::new(
+                7_987_200,
                 out_rate,
                 ssg_gain_q8,
+                rhythm_rom,
             ))));
         } else {
             for i in 0..device_count {
@@ -365,22 +454,20 @@ impl Player {
                             ssg_gain_q8,
                         ))));
                     }
+                    4 => {
+                        let clk = if clock == 0 { 7_987_200 } else { clock };
+                        eprintln!("S98 dev {i}: YM2608 (OPNA) @ {clk} Hz");
+                        devices.push(SoundDevice::Opna(Box::new(OpnaInstance::new(
+                            clk,
+                            out_rate,
+                            ssg_gain_q8,
+                            rhythm_rom,
+                        ))));
+                    }
                     5 => {
                         let clk = if clock == 0 { 4_000_000 } else { clock };
                         eprintln!("S98 dev {i}: YM2151 (OPM) @ {clk} Hz");
                         devices.push(SoundDevice::Opm(Box::new(OpmInstance::new(clk, out_rate))));
-                    }
-                    4 => {
-                        // OPNA (YM2608): play port-0 OPN-compatible FM + SSG subset as fallback
-                        let clk = if clock == 0 { 7_987_200 } else { clock };
-                        eprintln!(
-                            "S98 dev {i}: YM2608 (OPNA) @ {clk} Hz (playing OPN port-0 subset)"
-                        );
-                        devices.push(SoundDevice::Opn(Box::new(OpnInstance::new(
-                            clk / 2,
-                            out_rate,
-                            ssg_gain_q8,
-                        ))));
                     }
                     other => {
                         eprintln!("S98 dev {i}: unsupported type {other} (ignored)");
@@ -419,6 +506,7 @@ impl Player {
         data: Vec<u8>,
         out_rate: u32,
         ssg_gain_q8: i32,
+        rhythm_rom: Option<&[u8]>,
         loops: u32,
         max_sec: f64,
         fade_sec: f64,
@@ -446,6 +534,7 @@ impl Player {
         let mut devices = Vec::new();
         let mut opm_dev = None;
         let mut opn_dev = None;
+        let mut opna_dev = None;
         let mut ssg_dev = None;
 
         let opm_clk = read_u32_le(&data, 0x30) & 0x3FFF_FFFF;
@@ -468,6 +557,20 @@ impl Player {
             }
         }
 
+        if version >= 0x151 && data_offset >= 0x4C {
+            let opna_clk = read_u32_le(&data, 0x48) & 0x3FFF_FFFF;
+            if opna_clk != 0 {
+                eprintln!("VGM: YM2608 (OPNA) @ {opna_clk} Hz");
+                opna_dev = Some(devices.len());
+                devices.push(SoundDevice::Opna(Box::new(OpnaInstance::new(
+                    opna_clk,
+                    out_rate,
+                    ssg_gain_q8,
+                    rhythm_rom,
+                ))));
+            }
+        }
+
         if version >= 0x151 && data_offset >= 0x78 {
             let ssg_clk = read_u32_le(&data, 0x74) & 0x3FFF_FFFF;
             if ssg_clk != 0 {
@@ -482,7 +585,7 @@ impl Player {
         }
 
         if devices.is_empty() {
-            return Err("VGM contains no supported chips (YM2203 / YM2151 / AY8910)".into());
+            return Err("VGM contains no supported chips (YM2203 / YM2608 / YM2151 / AY8910)".into());
         }
 
         Ok(Self {
@@ -492,6 +595,7 @@ impl Player {
                 pos: data_offset,
                 loop_offset,
                 opn_dev,
+                opna_dev,
                 opm_dev,
                 ssg_dev,
                 vgm_div: ClockDivider::new(44_100, out_rate as u64),
@@ -589,6 +693,7 @@ impl Player {
                 pos,
                 loop_offset,
                 opn_dev,
+                opna_dev,
                 opm_dev,
                 ssg_dev,
                 vgm_div,
@@ -620,6 +725,16 @@ impl Player {
                                 *pos += 2;
                                 if let Some(idx) = *opn_dev {
                                     self.devices[idx].write(0, r, v, self.out_rate);
+                                }
+                            }
+                        }
+                        0x56 | 0x57 => {
+                            if *pos + 2 <= data.len() {
+                                let (r, v) = (data[*pos], data[*pos + 1]);
+                                *pos += 2;
+                                let port = cmd - 0x56;
+                                if let Some(idx) = *opna_dev {
+                                    self.devices[idx].write(port, r, v, self.out_rate);
                                 }
                             }
                         }
@@ -656,8 +771,23 @@ impl Player {
                         0x67 => {
                             // Data block: 0x66 <type> <u32 size> <bytes>
                             if *pos + 6 <= data.len() {
+                                let block_type = data[*pos + 1];
                                 let size = read_u32_le(data, *pos + 2) as usize;
-                                *pos = (*pos + 6 + size).min(data.len());
+                                let payload_start = *pos + 6;
+                                let payload_end = (payload_start + size).min(data.len());
+                                // Type 0x81 = YM2608 DELTA-T ROM/RAM data (<u32 rom_size><u32 start_addr><bytes>)
+                                if block_type == 0x81 && payload_start + 8 <= payload_end {
+                                    let start_addr = read_u32_le(data, payload_start + 4) as usize;
+                                    if let Some(idx) = *opna_dev {
+                                        if let SoundDevice::Opna(opna) = &mut self.devices[idx] {
+                                            opna.load_adpcm_b_data(
+                                                start_addr,
+                                                &data[payload_start + 8..payload_end],
+                                            );
+                                        }
+                                    }
+                                }
+                                *pos = payload_end;
                             } else {
                                 self.finished = true;
                             }
@@ -665,7 +795,7 @@ impl Player {
                         0x70..=0x7F => *wait_vgm_samples += ((cmd & 0x0F) + 1) as u64,
                         0x80..=0x8F => *wait_vgm_samples += (cmd & 0x0F) as u64,
                         0x4F | 0x50 => *pos = (*pos + 1).min(data.len()),
-                        0x51..=0x53 | 0x56..=0x5F | 0xA1..=0xBF => {
+                        0x51..=0x53 | 0x58..=0x5F | 0xA1..=0xBF => {
                             *pos = (*pos + 2).min(data.len());
                         }
                         0xC0..=0xDF => *pos = (*pos + 3).min(data.len()),
@@ -755,6 +885,7 @@ fn play_realtime(
     raw: &[u8],
     requested_rate: Option<u32>,
     ssg_gain_q8: i32,
+    rhythm_rom: Option<&[u8]>,
     loops: u32,
     max_sec: f64,
     fade_sec: f64,
@@ -779,6 +910,7 @@ fn play_realtime(
         raw,
         sample_rate,
         ssg_gain_q8,
+        rhythm_rom,
         loops,
         max_sec,
         fade_sec,
@@ -856,12 +988,13 @@ fn play_realtime(
 
 fn print_usage() {
     eprintln!("Usage: player <input.s98|input.vgm|input.vgz> [options]");
-    eprintln!("  --wav <path>      Render to 16-bit stereo WAV file");
-    eprintln!("  --rate <hz>       Output sample rate (default: 48000 for WAV, device default for audio)");
-    eprintln!("  --ssg-gain <f32>  SSG gain multiplier (default: 2.5, PC-8801/PC-9801 balance)");
-    eprintln!("  --loops <n>       Loop count after initial pass (default: 1)");
-    eprintln!("  --max-sec <sec>   Maximum duration in seconds (default: 180)");
-    eprintln!("  --fade <sec>      Fade-out duration in seconds (default: 3.0)");
+    eprintln!("  --wav <path>         Render to 16-bit stereo WAV file");
+    eprintln!("  --rate <hz>          Output sample rate (default: 48000 for WAV, device default for audio)");
+    eprintln!("  --ssg-gain <f32>     SSG gain multiplier (default: 2.5, PC-8801/PC-9801 balance)");
+    eprintln!("  --rhythm-rom <path>  Path to 8 KB YM2608 rhythm ROM (auto-loads ./ym2608_adpcm_rom.bin if present)");
+    eprintln!("  --loops <n>          Loop count after initial pass (default: 1)");
+    eprintln!("  --max-sec <sec>      Maximum duration in seconds (default: 180)");
+    eprintln!("  --fade <sec>         Fade-out duration in seconds (default: 3.0)");
 }
 
 fn main() {
@@ -875,6 +1008,7 @@ fn main() {
     let mut wav_out: Option<String> = None;
     let mut rate: Option<u32> = None;
     let mut ssg_gain_q8: i32 = OPN_DEFAULT_SSG_GAIN_Q8;
+    let mut rhythm_rom_path: Option<String> = None;
     let mut loops: u32 = 1;
     let mut max_sec: f64 = 180.0;
     let mut fade_sec: f64 = 3.0;
@@ -895,6 +1029,10 @@ fn main() {
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<f32>().ok()) {
                     ssg_gain_q8 = gain_from_f32(v);
                 }
+            }
+            "--rhythm-rom" => {
+                i += 1;
+                rhythm_rom_path = args.get(i).cloned();
             }
             "--loops" => {
                 i += 1;
@@ -939,12 +1077,46 @@ fn main() {
         }
     };
 
+    let rhythm_rom = if let Some(rom_path) = rhythm_rom_path {
+        match fs::read(&rom_path) {
+            Ok(b) => {
+                eprintln!("Loaded YM2608 rhythm ROM: {rom_path} ({} bytes)", b.len());
+                Some(b)
+            }
+            Err(e) => {
+                eprintln!("Failed to read rhythm ROM {rom_path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else if let Ok(b) = fs::read("ym2608_adpcm_rom.bin") {
+        eprintln!("Auto-loaded ./ym2608_adpcm_rom.bin ({} bytes)", b.len());
+        Some(b)
+    } else {
+        None
+    };
+
     let res = if let Some(wav_path) = wav_out {
         let out_rate = rate.unwrap_or(48_000);
-        Player::from_bytes(&raw, out_rate, ssg_gain_q8, loops, max_sec, fade_sec)
-            .and_then(|mut p| write_wav(&wav_path, out_rate, &mut p))
+        Player::from_bytes(
+            &raw,
+            out_rate,
+            ssg_gain_q8,
+            rhythm_rom.as_deref(),
+            loops,
+            max_sec,
+            fade_sec,
+        )
+        .and_then(|mut p| write_wav(&wav_path, out_rate, &mut p))
     } else {
-        play_realtime(&raw, rate, ssg_gain_q8, loops, max_sec, fade_sec)
+        play_realtime(
+            &raw,
+            rate,
+            ssg_gain_q8,
+            rhythm_rom.as_deref(),
+            loops,
+            max_sec,
+            fade_sec,
+        )
     };
 
     if let Err(e) = res {

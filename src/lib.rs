@@ -3,9 +3,10 @@
 //! # Features
 //! - `opm` (default): Yamaha YM2151 (OPM) 8-channel 4-operator FM synthesizer
 //! - `opn` (default, implies `ssg`): Yamaha YM2203 (OPN) 3-channel 4-operator FM + 3-channel SSG synthesizer
-//! - `ssg` (via `opn`): Yamaha YM2149 / AY-3-8910-compatible 3-channel SSG core
+//! - `opna` (default, implies `ssg`): Yamaha YM2608 (OPNA) 6-channel FM + SSG + ADPCM-A/B synthesizer
+//! - `ssg` (via `opn`/`opna`): Yamaha YM2149 / AY-3-8910-compatible 3-channel SSG core
 //! - `adpcm` (default): Oki MSM6258V 4-bit ADPCM voice synthesizer
-//! - `alloc`: Enables heap-backed utilities (`EventPlayer`, `SampleEventPlayer`)
+//! - `alloc`: Enables heap-backed utilities (`EventPlayer`, `SampleEventPlayer`) and `Opna::new_with_ram()`
 //! - `std` (default, implies `alloc`): Enables multi-threaded `OffloadWorker`
 
 #![no_std]
@@ -27,6 +28,9 @@ pub mod ssg;
 
 #[cfg(feature = "opn")]
 pub mod opn;
+
+#[cfg(feature = "opna")]
+pub mod opna;
 
 #[cfg(feature = "adpcm")]
 pub mod adpcm;

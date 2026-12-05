@@ -15,11 +15,14 @@ High-fidelity `no_std` FM and ADPCM sound chip emulation library in Rust.
   - 3-channel 4-operator FM synthesizer with prescaler (`$2D`/`$2E`/`$2F`), 20-bit PG, Channel 3 Special Mode & CSM, 10-bit EG with full SSG-EG (`$90..$9F`), 8 algorithms, and Timer A/B + Busy
   - Integrated YM2149-compatible 3-channel SSG (`fmpack::ssg::Ssg`) with 32-step logarithmic envelope, 17-bit LFSR noise, and Port A/B I/O
   - Split physical-pin output (`OpnSample { fm, ssg }`) for external board-level analog mixing/filtering, plus ready-to-use `FmChip` mono mix
-- **Yamaha YM2149 / AY-3-8910-compatible SSG** (`feature = "ssg"`, enabled via `opn`)
+- **Yamaha YM2608 (OPNA)** (`feature = "opna"`, enabled by default, implies `ssg`) — see [docs/OPNA.md](docs/OPNA.md)
+  - Dual-port 6-channel 4-operator FM synthesizer with stereo panning, LFO (AM/PM), SSG-EG, Channel 3 Special Mode & CSM, and prescaler (`$2D`/`$2E`/`$2F`)
+  - Integrated YM2149-compatible 3-channel SSG, 6-channel ADPCM-A rhythm generator (external 8 KB ROM via `load_rhythm_rom`), and 1-channel ADPCM-B Delta-T sampler (external RAM in `no_std` or `new_with_ram()` with `alloc`)
+- **Yamaha YM2149 / AY-3-8910-compatible SSG** (`feature = "ssg"`, enabled via `opn`/`opna`)
   - Standalone 3-channel tone/noise/envelope generator with unipolar `ANALOG A/B/C` outputs
 - **Oki MSM6258V ADPCM** (`feature = "adpcm"`, enabled by default) — see [docs/ADPCM.md](docs/ADPCM.md)
   - 4-bit ADPCM decoder with 49-step table, 12-bit signed output, and DMA request (`DRQ`) handshake
-- *(Planned: OPNA / YM2608, OPN2 / YM2612, etc.)*
+- *(Planned: OPN2 / YM2612, etc.)*
 
 ## Utilities (`fmpack::util`)
 
@@ -37,7 +40,8 @@ High-fidelity `no_std` FM and ADPCM sound chip emulation library in Rust.
 |---------|---------|-------------|
 | `opm`   | yes     | Yamaha YM2151 (OPM) |
 | `opn`   | yes     | Yamaha YM2203 (OPN, implies `ssg`) |
-| `ssg`   | via `opn` | Yamaha YM2149 / AY-3-8910-compatible SSG |
+| `opna`  | yes     | Yamaha YM2608 (OPNA, implies `ssg`) |
+| `ssg`   | via `opn`/`opna` | Yamaha YM2149 / AY-3-8910-compatible SSG |
 | `adpcm` | yes     | Oki MSM6258V ADPCM |
 | `alloc` | via `std` | `EventPlayer`, `SampleEventPlayer` |
 | `std`   | yes     | `OffloadWorker` (implies `alloc`) |
